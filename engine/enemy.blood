@@ -1,0 +1,97 @@
+namespace engine
+
+@derive(Copy)
+@repr(C)
+pub struct Enemy {
+    pub mode: f64
+    pub waypoint: f64
+    pub repath: f64
+    pub yaw: f64
+    pub cooldown: f64
+    pub dx: f64
+    pub dz: f64
+    pub speed: f64
+}
+
+// The signed shortest yaw difference also works at the -pi/pi seam.
+priv fn angle(target: f64, yaw: f64) -> f64 {
+    std.f64.atan2(std.f64.sin(target - yaw), std.f64.cos(target - yaw))
+}
+
+// Modes: patrol, chase, attack. Return the discrete training action index.
+@export("punk_think")
+pub fn think(mut e: Enemy, dt: f64, x: f64, z: f64, patrol_x: f64, patrol_z: f64,
+             count: f64, jitter: f64, side: f64) -> i32 {
+    let distance = std.f64.sqrt(x * x + z * z)
+    if distance > 32.0 { e.mode = 0.0 }
+    if e.mode == 0.0 && distance < 22.0 { e.mode = 1.0 }
+    if e.mode == 1.0 && distance < 12.0 { e.mode = 2.0 }
+    if e.mode == 2.0 && distance > 16.2 { e.mode = 1.0 }
+    e.speed = if e.mode == 1.0 { 3.9 } else { 1.8 }
+
+    let target = std.f64.atan2(x, -z)
+    if e.mode == 0.0 {
+        if count == 0.0 { return 0 }
+        if patrol_x * patrol_x + patrol_z * patrol_z < 2.25 {
+            e.waypoint += 1.0
+            if e.waypoint >= count { e.waypoint = 0.0 }
+            return 7
+        }
+        target = std.f64.atan2(patrol_x, -patrol_z)
+    }
+    let turn = angle(target, e.yaw)
+    if turn > 0.25 { return 4 }
+    if turn < -0.25 { return 5 }
+    if e.mode != 2.0 { return 0 }
+    if e.cooldown <= 0.0 { return 6 }
+    e.repath -= dt
+    if e.repath > 0.0 { return 7 }
+    e.repath = 0.6 + jitter * 0.5
+    if side > 0.5 { 2 } else { 3 }
+}
+
+// Applied to both the built-in controller and optional training actions.
+@export("punk_action")
+pub fn action(mut e: Enemy, index: i32, dt: f64, turn: f64, speed: f64, cooldown: f64) -> bool {
+    e.cooldown = std.f64.max(0.0, e.cooldown - dt)
+    e.dx = 0.0
+    e.dz = 0.0
+    if index == 4 { e.yaw += turn * dt }
+    if index == 5 { e.yaw -= turn * dt }
+    if index == 6 && e.cooldown == 0.0 {
+        e.cooldown = cooldown
+        return true
+    }
+    if index >= 0 && index < 4 {
+        let step = if index == 1 || index == 2 { -speed * dt } else { speed * dt }
+        let s = std.f64.sin(e.yaw)
+        let c = std.f64.cos(e.yaw)
+        e.dx = if index < 2 { s * step } else { c * step }
+        e.dz = if index < 2 { -c * step } else { s * step }
+    }
+    false
+}
+
+@export("punk_aim")
+pub fn aim(yaw: f64, x: f64, y: f64, z: f64, range: f64, visible: bool) -> bool {
+    let flat = x * x + z * z
+    let along = x * std.f64.sin(yaw) - z * std.f64.cos(yaw)
+    visible && flat + y * y <= range * range && along > 0.75 * std.f64.sqrt(flat)
+}
+
+test "aim needs sight range and alignment" {
+    assert aim(0.0, 0.0, 0.0, -8.0, 10.0, true)
+    assert !aim(0.0, 0.0, 0.0, -8.0, 10.0, false)
+    assert !aim(0.0, 0.0, 0.0, -11.0, 10.0, true)
+    assert !aim(0.0, 0.0, 0.0, 8.0, 10.0, true)
+}
+
+test "real delta controls enemy movement" {
+    let e = Enemy { mode: 0.0, waypoint: 0.0, repath: 0.0, yaw: 0.0, cooldown: 0.0, dx: 0.0, dz: 0.0, speed: 0.0 }
+    assert !action(mut e, 0, 0.01, 2.6, 4.0, 0.3)
+    let step = e.dz
+    assert !action(mut e, 0, 0.02, 2.6, 4.0, 0.3)
+    assert e.dz == 2.0 * step
+    assert action(mut e, 6, 0.02, 2.6, 4.0, 0.3)
+    assert !action(mut e, 6, 0.02, 2.6, 4.0, 0.3)
+}

@@ -1,3 +1,4 @@
+import { engine, record } from "../../runtime/blood.js";
 import * as THREE from "three/webgpu";
 import { positionView, uniform, smoothstep, select } from "three/tsl";
 import { getGltfLoader } from "../loaders/createGltfLoaders.js";
@@ -177,7 +178,6 @@ export async function createViewmodel({ scene, renderer, world }) {
   });
   const wpn = buildWeapons(boneMap);
   let weapon = "rifle";
-  const stash = { rifle: null, pistol: { ammo: WEAPONS.pistol.magSize, reserve: WEAPONS.pistol.reserve } };
   const magOf = () => (weapon === "rifle" ? p.magSize : WEAPONS[weapon].magSize);
 
   // --- muzzle flash -------------------------------------------------------
@@ -286,19 +286,25 @@ export async function createViewmodel({ scene, renderer, world }) {
   }
 
   // --- state --------------------------------------------------------------
+  const gun = record("Weapon");
+  const loadout = record("Loadout");
+  function refillWeapons() {
+    engine.punk_refill(gun.ptr, loadout.ptr, ORDER.indexOf(weapon), p.magSize, p.reserve,
+      WEAPONS.pistol.magSize, WEAPONS.pistol.reserve);
+  }
+  refillWeapons();
   const state = {
-    ammo: p.magSize,
-    reserve: p.reserve,
-    reloading: false,
+    get ammo() { return gun.ammo; },
+    get reserve() { return gun.reserve; },
+    get reloading() { return Boolean(gun.reloading); },
+    get fireCooldown() { return gun.cooldown; },
     reloadAction: null,
-    fireCooldown: 0,
     fireHold: 0,
     fireActive: false,
     triggerHeld: false,
     triggerEdge: false,
-    swingT: -1,
-    swingKind: 0,
-    swingHit: false,
+    get swingT() { return gun.swing; },
+    get swingKind() { return gun.side; },
     drawT: 0,
     enabled: false,
   };
@@ -323,42 +329,25 @@ export async function createViewmodel({ scene, renderer, world }) {
     wpn.katana.visible = weapon === "katana";
   }
   function selectWeapon(next) {
-    if (!WEAPONS[next] || next === weapon) return;
-    if (weapon !== "katana") stash[weapon] = { ammo: state.ammo, reserve: state.reserve };
+    if (!ORDER.includes(next) || next === weapon) return;
     if (state.reloading) {
       state.reloadAction?.fadeOut(0.1);
       state.reloadAction = null;
-      state.reloading = false;
     }
     if (state.fireActive) {
       actions.fire?.fadeOut(0.08);
       state.fireActive = false;
     }
-    state.swingT = -1;
+    engine.punk_switch(gun.ptr, loadout.ptr, ORDER.indexOf(weapon), ORDER.indexOf(next));
     state.triggerHeld = false;
     state.triggerEdge = false;
     weapon = next;
-    if (next === "rifle") {
-      const st = stash.rifle ?? { ammo: p.magSize, reserve: p.reserve };
-      state.ammo = st.ammo;
-      state.reserve = st.reserve;
-    } else if (next === "pistol") {
-      state.ammo = stash.pistol.ammo;
-      state.reserve = stash.pistol.reserve;
-    }
     applyWeaponVisibility();
     state.drawT = 0.24;
     audio.click(0.0);
     syncHud();
   }
   const cycleWeapon = () => selectWeapon(ORDER[(ORDER.indexOf(weapon) + 1) % ORDER.length]);
-  function startSwing() {
-    state.swingT = 0;
-    state.swingKind ^= 1;
-    state.swingHit = false;
-    state.fireCooldown = WEAPONS.katana.cooldown;
-    katanaSwoosh();
-  }
   const _qy = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
   const _q = new THREE.Quaternion(), _e = new THREE.Euler(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
   function applyRigMotion(delta, camera) {
@@ -368,13 +357,8 @@ export async function createViewmodel({ scene, renderer, world }) {
       const k = state.drawT / 0.24;
       dy = -0.22 * k * k;
     }
-    if (state.swingT >= 0) {
-      state.swingT += delta;
-      if (!state.swingHit && state.swingT >= WEAPONS.katana.hitAt) {
-        state.swingHit = true;
-        meleeStrike(camera, world);
-      }
-      if (state.swingT >= WEAPONS.katana.duration) state.swingT = -1;
+    if (state.swingT >= 0 && engine.punk_swing(gun.ptr, delta, WEAPONS.katana.hitAt, WEAPONS.katana.duration)) {
+      meleeStrike(camera, world);
     }
     if (state.swingT >= 0) {
       const sp = swingPose(state.swingKind, state.swingT);
@@ -414,8 +398,6 @@ export async function createViewmodel({ scene, renderer, world }) {
   }
 
   function shoot(camera) {
-    state.ammo -= 1;
-    state.fireCooldown = weapon === "pistol" ? WEAPONS.pistol.fireInterval : p.fireInterval;
     state.fireHold = weapon === "pistol" ? WEAPONS.pistol.fireHold : 0.28;
     state.fireActive = true;
 
@@ -444,15 +426,9 @@ export async function createViewmodel({ scene, renderer, world }) {
   }
 
   function startReload() {
-    if (weapon === "katana" || state.reloading || state.reserve <= 0 || state.ammo >= magOf()) {
-      return;
-    }
+    if (weapon === "katana") return;
     const action = state.ammo === 0 ? actions.reloadEmpty : actions.reloadPartial;
-    if (!action) {
-      return;
-    }
-
-    state.reloading = true;
+    if (!action || !engine.punk_reload(gun.ptr, magOf())) return;
     state.reloadAction = action;
     state.triggerHeld = false;
     if (state.fireActive) {
@@ -474,12 +450,7 @@ export async function createViewmodel({ scene, renderer, world }) {
     }
     event.action.fadeOut(0.2);
     state.reloadAction = null;
-    state.reloading = false;
-
-    const need = magOf() - state.ammo;
-    const taken = Math.min(need, state.reserve);
-    state.ammo += taken;
-    state.reserve -= taken;
+    engine.punk_loaded(gun.ptr, magOf());
     audio.click(0.0);
     syncHud();
   });
@@ -579,18 +550,13 @@ export async function createViewmodel({ scene, renderer, world }) {
     setBase(key);
 
     // Firing.
-    state.fireCooldown = Math.max(0, state.fireCooldown - delta);
-    if (weapon === "katana") {
-      if (state.triggerHeld && state.fireCooldown <= 0 && state.swingT < 0) startSwing();
-    } else if (
-      state.triggerHeld &&
-      !state.reloading &&
-      state.ammo > 0 &&
-      state.fireCooldown <= 0 &&
-      (weapon === "rifle" || state.triggerEdge)
-    ) {
+    const trigger = !state.triggerHeld ? 0 : state.triggerEdge ? 2 : 1;
+    const interval = weapon === "rifle" ? p.fireInterval
+      : weapon === "pistol" ? WEAPONS.pistol.fireInterval : WEAPONS.katana.cooldown;
+    if (engine.punk_fire(gun.ptr, delta, ORDER.indexOf(weapon), trigger, interval)) {
       state.triggerEdge = false;
-      shoot(camera);
+      if (weapon === "katana") katanaSwoosh();
+      else shoot(camera);
     }
     if (state.fireActive) {
       state.fireHold -= delta;
@@ -627,6 +593,8 @@ export async function createViewmodel({ scene, renderer, world }) {
     window.removeEventListener("mousedown", onMouseDown);
     window.removeEventListener("mouseup", onMouseUp);
     window.removeEventListener("keydown", onKeyDown);
+    gun.dispose();
+    loadout.dispose();
     hud.destroy();
     audio.dispose();
     scene.remove(root, impactGroup);
@@ -646,11 +614,10 @@ export async function createViewmodel({ scene, renderer, world }) {
       return weapon;
     },
     refill() {
-      stash.rifle = null;
-      stash.pistol = { ammo: WEAPONS.pistol.magSize, reserve: WEAPONS.pistol.reserve };
-      state.ammo = magOf();
-      state.reserve = weapon === "rifle" ? p.reserve : weapon === "pistol" ? WEAPONS.pistol.reserve : 0;
-      state.reloading = false;
+      state.reloadAction?.stop();
+      state.reloadAction = null;
+      state.triggerHeld = state.triggerEdge = false;
+      refillWeapons();
       syncHud();
     },
     dispose,

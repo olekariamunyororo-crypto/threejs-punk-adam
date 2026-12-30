@@ -8,6 +8,7 @@
  * - IgnitionAI optional (not required for movement)
  */
 
+import { engine } from "../runtime/blood.js";
 import * as THREE from "three/webgpu";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { EnemyTrainingEnv } from "./EnemyTrainingEnv.js";
@@ -24,87 +25,21 @@ async function loadIgnitionAI() {
   return import(/* @vite-ignore */ name);
 }
 
-/**
- * Simple finite-state brain (no RL package needed).
- * States: patrol | chase | attack
- */
-function createEnemyBrain(env, {
-  chaseRange = 22,
-  attackRange = 12,
-  loseRange = 32,
-} = {}) {
-  let state = "patrol";
-  let patrolIndex = 0;
-  let repathTimer = 0;
-
-  function pickAction(delta) {
-    const player = env.camera.position;
-    const me = env.enemy.position;
-    const dx = player.x - me.x;
-    const dz = player.z - me.z;
-    const dist = Math.hypot(dx, dz);
-
-    const desiredYaw = Math.atan2(dx, -dz);
-    let yawErr = desiredYaw - env.enemy.yaw;
-    while (yawErr > Math.PI) yawErr -= Math.PI * 2;
-    while (yawErr < -Math.PI) yawErr += Math.PI * 2;
-
-    if (state === "patrol" && dist < chaseRange) state = "chase";
-    if (state === "chase" && dist < attackRange) state = "attack";
-    if (state === "chase" && dist > loseRange) state = "patrol";
-    if (state === "attack" && dist > attackRange * 1.35) state = "chase";
-    if (state === "attack" && dist > loseRange) state = "patrol";
-
-    const TURN_THRESH = 0.25;
-    if (state !== "patrol" && Math.abs(yawErr) > TURN_THRESH) {
-      return yawErr > 0 ? "turn_left" : "turn_right";
-    }
-
-    if (state === "attack") {
-      if (Math.abs(yawErr) < 0.35 && env.enemy.shootCooldown <= 0) {
-        return "shoot";
-      }
-      repathTimer -= delta;
-      if (repathTimer <= 0) {
-        repathTimer = 0.6 + Math.random() * 0.5;
-        return Math.random() > 0.5 ? "strafe_left" : "strafe_right";
-      }
-      return "idle";
-    }
-
-    if (state === "chase") {
-      return "forward";
-    }
-
-    const points = env.spawnPoints;
-    if (!points.length) return "forward";
-
-    const target = points[patrolIndex % points.length];
-    const pdx = target.x - me.x;
-    const pdz = target.z - me.z;
-    const pdist = Math.hypot(pdx, pdz);
-
-    if (pdist < 1.5) {
-      patrolIndex = (patrolIndex + 1) % points.length;
-      return "idle";
-    }
-
-    const patrolYaw = Math.atan2(pdx, -pdz);
-    let perr = patrolYaw - env.enemy.yaw;
-    while (perr > Math.PI) perr -= Math.PI * 2;
-    while (perr < -Math.PI) perr += Math.PI * 2;
-
-    if (Math.abs(perr) > TURN_THRESH) {
-      return perr > 0 ? "turn_left" : "turn_right";
-    }
-    return "forward";
-  }
-
+function createEnemyBrain(env) {
+  const agent = env.agent;
+  const modes = ["patrol", "chase", "attack"];
   return {
-    get state() {
-      return state;
+    get state() { return modes[agent.mode]; },
+    pickAction(delta) {
+      const me = env.enemy.position;
+      const player = env.camera.position;
+      const target = env.spawnPoints[agent.waypoint] ?? me;
+      agent.yaw = env.enemy.yaw;
+      agent.cooldown = env.enemy.shootCooldown;
+      const index = engine.punk_think(agent.ptr, delta, player.x - me.x, player.z - me.z,
+        target.x - me.x, target.z - me.z, env.spawnPoints.length, Math.random(), Math.random());
+      return env.actions[index];
     },
-    pickAction,
   };
 }
 
@@ -135,14 +70,7 @@ export function setupEnemyAI({
 
   const combat = createEnemyCombat({ scene, camera, getPlayerSpeed, onPlayerHit });
   // Env owns hit decision; combat only VFX + apply damage when forceHit is true (THR-7).
-  const tryShootOrig = trainingEnv._tryShoot.bind(trainingEnv);
-  trainingEnv._tryShoot = function () {
-    const ready = this.enemy.shootCooldown <= 0;
-    tryShootOrig();
-    if (ready && this._hitPlayerThisStep) {
-      combat.fire({ forceHit: true });
-    }
-  };
+  trainingEnv.onShot = (hit) => combat.fire({ forceHit: hit });
 
   const brain = enableBrain ? createEnemyBrain(trainingEnv) : null;
 
@@ -364,7 +292,7 @@ export function setupEnemyAI({
     if (ignition) return;
 
     const actionName = brain.pickAction(delta);
-    trainingEnv.settings.moveSpeed = brain.state === "chase" ? 3.9 : 1.8;
+    trainingEnv.settings.moveSpeed = trainingEnv.agent.speed;
     const idx = trainingEnv.actions.indexOf(actionName);
     trainingEnv.step(
       idx >= 0 ? idx : trainingEnv.actions.indexOf("idle"),

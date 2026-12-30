@@ -1,0 +1,81 @@
+namespace engine
+
+// The browser supplies scene-dependent work. Only the engine schedules it.
+pub extern service Scene {
+    fn camera(dt: f64) = "punk_camera"
+    fn hud(dt: f64) = "punk_hud"
+    fn vehicle(dt: f64) -> bool = "punk_vehicle"
+    fn weapon(dt: f64, enabled: bool) = "punk_weapon"
+    fn enemies(dt: f64, enabled: bool) = "punk_enemies"
+}
+
+@export("punk_frame")
+pub fn frame(delta: f64, started: bool, health: f64) needs { Scene } {
+    let dt = if std.f64.is_finite(delta) { std.f64.clamp(delta, 0.0, 0.1) } else { 0.0 }
+    Scene.camera(dt)
+    Scene.hud(dt)
+    let driving = Scene.vehicle(dt)
+    let active = started && health > 0.0
+    Scene.weapon(dt, active && !driving)
+    Scene.enemies(dt, active)
+}
+
+@derive(Copy)
+@repr(C)
+pub struct Player {
+    pub health: f64
+    pub protected_until: f64
+}
+
+@export("punk_hit")
+pub fn hit(mut p: Player, amount: f64, now: f64, driving: bool) -> bool {
+    if driving || p.health <= 0.0 || now < p.protected_until || amount <= 0.0 { return false }
+    p.health = remaining(p.health, amount)
+    true
+}
+
+@export("punk_respawn")
+pub fn respawn(mut p: Player) -> bool {
+    if p.health > 0.0 { return false }
+    p.health = 100.0
+    // Both initial spawn and respawn wait for control, however long the intro takes.
+    p.protected_until = std.f64.INFINITY
+    true
+}
+
+@export("punk_engage")
+pub fn engage(mut p: Player, now: f64, input: bool) -> bool {
+    if p.health <= 0.0 { return false }
+    if p.protected_until != std.f64.INFINITY { return true }
+    if !input { return false }
+    p.protected_until = now + 1500.0
+    true
+}
+
+priv fn remaining(hp: f64, amount: f64) -> f64 {
+    std.f64.clamp(hp - amount, 0.0, 100.0)
+}
+
+@export("punk_damage")
+pub fn damage(hp: f64, amount: f64) -> f64 {
+    remaining(hp, amount)
+}
+
+test "first input starts protection once per life" {
+    let p = Player { health: 0.0, protected_until: 0.0 }
+    assert respawn(mut p)
+    assert !engage(mut p, 30000.0, false)
+    assert !hit(mut p, 100.0, 30000.0, false)
+    assert engage(mut p, 31000.0, true)
+    assert engage(mut p, 32000.0, true)
+    assert !hit(mut p, 100.0, 32499.0, false)
+    assert !hit(mut p, 100.0, 32500.0, true)
+    assert hit(mut p, 100.0, 32500.0, false)
+    assert !engage(mut p, 33000.0, true)
+    assert respawn(mut p)
+    assert !hit(mut p, 100.0, 60000.0, false)
+    assert engage(mut p, 60000.0, true)
+    assert engage(mut p, 61500.0, false)
+    assert hit(mut p, 10.0, 61500.0, false)
+    assert p.health == 90.0
+}

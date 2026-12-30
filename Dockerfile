@@ -10,6 +10,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY index.html vite.config.js ./
+COPY engine ./engine
 COPY public ./public
 COPY src ./src
 

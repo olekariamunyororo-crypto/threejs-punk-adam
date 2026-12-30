@@ -1,0 +1,69 @@
+{
+  "version": "0.0.28",
+  "digest": "61bcee22110ac41a55e3bb4f998a28bd27ee61e10a1932a033031398d76b3f4d",
+  "layouts": {
+    "Enemy": [
+      "mode",
+      "waypoint",
+      "repath",
+      "yaw",
+      "cooldown",
+      "dx",
+      "dz",
+      "speed"
+    ],
+    "Player": [
+      "health",
+      "protected_until"
+    ],
+    "Melee": [
+      "mode",
+      "yaw",
+      "time",
+      "charge_cd",
+      "attack_cd",
+      "block_cd",
+      "combo",
+      "kind",
+      "connected",
+      "speed",
+      "sound",
+      "stuck"
+    ],
+    "Walk": [
+      "speed",
+      "vx",
+      "vz"
+    ],
+    "Weapon": [
+      "ammo",
+      "reserve",
+      "reloading",
+      "cooldown",
+      "swing",
+      "side"
+    ],
+    "Loadout": [
+      "rifle",
+      "rifle_reserve",
+      "pistol",
+      "pistol_reserve"
+    ],
+    "Car": [
+      "x",
+      "y",
+      "z",
+      "yaw",
+      "pitch",
+      "roll",
+      "steer",
+      "vx",
+      "vy",
+      "vz",
+      "speed",
+      "impact",
+      "alt",
+      "target"
+    ]
+  }
+}

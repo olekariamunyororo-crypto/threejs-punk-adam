@@ -2,12 +2,20 @@
  * Player life state, "YOU DIED" overlay and HUD vitals sync.
  * main.js sets  playerState.onRespawn = () => { ... }  to reset the world.
  */
+import { engine, record } from "../runtime/blood.js";
+import { vehicleState } from "./vehicleState.js";
+
+export const ENEMY_HIT_DAMAGE = 20;
+
+let life;
+export function initPlayer() {
+  life = record("Player");
+  engine.punk_respawn(life.ptr);
+}
+
 let overlay = null;
 let btn = null;
 let armTimer = null;
-
-/** Post-respawn invulnerability duration (ms). */
-const INVULN_MS = 1500;
 
 function setVitals(pct) {
   const root = document.querySelector(".cyber-hud");
@@ -38,24 +46,31 @@ function ensureOverlay() {
 }
 
 export const playerState = {
-  dead: false,
-  health: 100,
-  /** performance.now() timestamp until which hits are ignored */
-  invulnUntil: 0,
+  get dead() { return this.health <= 0; },
+  get health() { return life?.health ?? 100; },
+  get invulnUntil() { return life?.protected_until ?? 0; },
+  onDeath: null,
   onRespawn: null,
+
+  // Keep the gun and touch HUD usable while waiting for the first input.
+  combatReady(walkControls, viewmodel) {
+    if (!life || this.dead) return false;
+    if (this.invulnUntil !== Infinity) return true;
+    const input = vehicleState.driving || walkControls?.isControlEngaged() ||
+      viewmodel?.state.triggerHeld;
+    return Boolean(engine.punk_engage(life.ptr, performance.now(), Boolean(input)));
+  },
 
   isInvulnerable() {
     return performance.now() < this.invulnUntil;
   },
 
-  /** Take damage; one default hit kills. Ignored while invulnerable (THR-9). */
-  hit(damage = 100) {
-    if (this.dead) return;
-    if (this.isInvulnerable()) return;
-    this.health = Math.max(0, this.health - damage);
+  /** Ranged and melee enemies share the same damage per successful hit. */
+  hit(damage = ENEMY_HIT_DAMAGE) {
+    if (!life || !engine.punk_hit(life.ptr, damage, performance.now(), vehicleState.driving)) return;
     setVitals(this.health);
     if (this.health > 0) return;
-    this.dead = true;
+    this.onDeath?.();
     const el = ensureOverlay();
     el.style.display = "flex";
     btn.disabled = true; // ignore the finger that was still tapping FIRE
@@ -69,11 +84,8 @@ export const playerState = {
   },
 
   respawn() {
-    if (!this.dead) return;
-    this.dead = false;
-    this.health = 100;
-    this.invulnUntil = performance.now() + INVULN_MS;
-    setVitals(100);
+    if (!life || !engine.punk_respawn(life.ptr)) return;
+    setVitals(this.health);
     if (overlay) {
       overlay.style.opacity = "0";
       overlay.style.display = "none";

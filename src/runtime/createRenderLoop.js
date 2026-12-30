@@ -19,8 +19,7 @@ export function createRenderLoop({
     timer.update();
     const delta = timer.getDelta();
 
-    cameraDirector.update(delta);
-    onFrame?.(delta);
+    onFrame(delta);
 
     world.collisionHeight?.update({
       camera,

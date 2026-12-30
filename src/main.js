@@ -1,9 +1,11 @@
 import "./ui/core/global.css";
+import engineUrl from "../engine/punk.wasm?url";
+import { initBlood, bindFrame } from "./runtime/blood.js";
 import * as THREE from "three/webgpu";
 import { createScene } from "./world/scene.js";
 import { createWorld, createLightingController } from "./world/createWorld.js";
 import { createViewmodel } from "./world/viewmodel/createViewmodel.js";
-import { playerState } from "./game/playerCombat.js"; // [combat]
+import { playerState, initPlayer } from "./game/playerCombat.js"; // [combat]
 import { createHovercar } from "./game/hovercar.js"; // [hovercar]
 import { vehicleState } from "./game/vehicleState.js";
 import { applyEnvironmentMap } from "./world/envMap.js";
@@ -69,6 +71,11 @@ init(loader).catch((error) => {
 });
 
 async function init(loaderOverlay) {
+  loaderOverlay.setStatus("STARTING BLOOD");
+  const response = await fetch(engineUrl);
+  if (!response.ok) throw Error(`Blood engine unavailable (${response.status})`);
+  await initBlood(await response.arrayBuffer());
+  initPlayer();
   await initMixpanel();
 
   applyDevicePerformanceDefaults();
@@ -200,6 +207,11 @@ async function init(loaderOverlay) {
 
   let hovercar = null;
 
+  function onPlayerHit() {
+    if (vehicleState.driving) hovercar?.bulletImpact?.();
+    playerState.hit();
+  }
+
   // 2 Adams: #1 now, #2 after ~4s (never blocks boot)
   let enemyAI = null;
   if (FEATURES.trainEnemies) {
@@ -214,14 +226,7 @@ async function init(loaderOverlay) {
         ground: groundMesh,
         model: world.city ?? null,
         modelScale: 1,
-        onPlayerHit: () => {
-          // [roadkill] bulletproof hovercar: shots just spark on the hull
-          if (vehicleState.driving) {
-            hovercar?.bulletImpact?.();
-            return;
-          }
-          playerState.hit(100);
-        },
+        onPlayerHit,
         getPlayerSpeed: () =>
           cameraDirector.walkControls?.getHorizontalSpeed?.() ?? 0,
       });
@@ -239,13 +244,7 @@ async function init(loaderOverlay) {
                 ground: groundMesh,
                 model: world.city ?? null,
                 spawnPoints: [new THREE.Vector3(-100, -5.4, 30), new THREE.Vector3(-70, -5.4, 33), new THREE.Vector3(-110, -5.4, 38)],
-                onPlayerHit: () => {
-                  if (typeof vehicleState !== "undefined" && vehicleState.driving) {
-                    hovercar?.bulletImpact?.(); // bulletproof hovercar
-                    return;
-                  }
-                  playerState.hit(100);
-                },
+                onPlayerHit,
               }),
             );
           } catch (err) {
@@ -255,6 +254,8 @@ async function init(loaderOverlay) {
           }
         }, 9000);
       }
+      // Release the mouse for RESPAWN and clear touch/joystick state from the old life.
+      playerState.onDeath = () => cameraDirector.walkControls?.setActive(false);
       playerState.onRespawn = () => {
         hovercar?.reset?.();
         cameraDirector.resetCameraPose();
@@ -359,30 +360,26 @@ async function init(loaderOverlay) {
     renderer,
     getRainGlassIntro: introFlow.getRainGlassIntro,
     getIntroActive: introFlow.isIntroActive,
-    onFrame: (delta) => {
-      appShell.updateHud(delta);
-      try {
-        hovercar?.update(delta);
-      } catch (err) {
-        console.warn("[hovercar] update failed:", err);
-      }
-      world.viewmodel?.update(delta, {
-        camera,
-        walkControls: cameraDirector.walkControls,
-        enabled:
-          (appShell.isFinishedIntro?.() ?? false) &&
-          !playerState.dead &&
-          !vehicleState.driving,
-      });
-      try {
-        enemyAI?.update(
-          delta,
-          (appShell.isFinishedIntro?.() ?? false) && !playerState.dead,
-        );
-      } catch {
-        /* ignore */
-      }
-    },
+    onFrame: bindFrame({
+      started: () => appShell.isFinishedIntro?.() ?? false,
+      health: () => playerState.health,
+      camera: (dt) => cameraDirector.update(dt),
+      hud: (dt) => appShell.updateHud(dt),
+      vehicle(dt) {
+        try {
+          hovercar?.update(dt);
+        } catch (error) {
+          console.warn("[hovercar] update failed:", error);
+        }
+        return vehicleState.driving;
+      },
+      weapon(dt, enabled) {
+        world.viewmodel?.update(dt, { camera, walkControls: cameraDirector.walkControls, enabled });
+      },
+      enemies(dt, enabled) {
+        enemyAI?.update(dt, enabled && playerState.combatReady(cameraDirector.walkControls, world.viewmodel));
+      },
+    }),
   });
 
   await finalizeStartupLighting({

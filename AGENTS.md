@@ -6,6 +6,8 @@ Operational how-tos for new weapons / enemies / scenes / multiplayer: **[docs/AG
 
 ## Project intent
 
+The gameplay engine lives in [engine/](engine/). Read [engine/AGENTS.md](engine/AGENTS.md) before editing Blood. Run `npm run engine:build` after Blood changes and `npm test` before the production build. Keep the shared records and browser callbacks in [src/runtime/blood.js](src/runtime/blood.js) aligned with the engine. Three.js owns scene queries and rendering.
+
 WebGPU + Three.js **TSL** demo: cyberpunk alley, walk mode (BVH), GPU rain with a **collision height texture**, wet ground (ripples + planar reflection), TSL post stack.
 
 **Fork layer (threejs-punk-adam):** first-person combat — Adam Smasher NPCs, player viewmodel / shooting, optional hovercar, samurai melee. Not a general engine — factory wiring in [`src/main.js`](src/main.js).
