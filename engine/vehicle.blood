@@ -1,0 +1,114 @@
+namespace engine
+
+// Scene queries split the integrator into drive, contact, bounds, terrain and lift.
+@repr(C)
+pub struct Car {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+    pub yaw: f64
+    pub pitch: f64
+    pub roll: f64
+    pub steer: f64
+    pub vx: f64
+    pub vy: f64
+    pub vz: f64
+    pub speed: f64
+    pub impact: f64
+    pub alt: f64
+    pub target: f64
+}
+
+@export("punk_drive")
+pub fn drive(mut c: Car, dt: f64, steer: f64, throttle: f64, turn: f64, limit: f64,
+             accel: f64, reverse: f64, reverse_speed: f64, brake: f64, drag: f64, grip: f64) {
+    c.impact = 0.0
+    c.steer += (steer - c.steer) * (1.0 - std.f64.exp(-10.0 * dt))
+    let old = c.vx * std.f64.sin(c.yaw) + c.vz * std.f64.cos(c.yaw)
+    let factor = 0.3 + 0.7 * std.f64.min(std.f64.abs(old) / 6.0, 1.0)
+    let sign = if old < -1.0 { -1.0 } else { 1.0 }
+    c.yaw -= c.steer * turn * factor * sign * dt
+    let x = std.f64.sin(c.yaw)
+    let z = std.f64.cos(c.yaw)
+    let forward = c.vx * x + c.vz * z
+    let side = (-c.vx * z + c.vz * x) * std.f64.exp(-grip * dt)
+    if throttle > 0.05 {
+        let thrust = if forward < 0.0 { brake } else { accel }
+        forward += thrust * throttle * dt
+        if forward > limit { forward = std.f64.max(limit, forward - brake * 0.5 * dt) }
+    } else if throttle < -0.05 {
+        let thrust = if forward > 0.0 { brake } else { reverse * 0.6 }
+        forward = std.f64.max(forward + thrust * throttle * dt, -reverse_speed)
+    } else {
+        forward *= std.f64.exp(-drag * dt)
+    }
+    c.vx = x * forward - z * side
+    c.vz = z * forward + x * side
+}
+
+@export("punk_contact")
+pub fn contact(mut c: Car, dt: f64, nx: f64, nz: f64, depth: f64, bounce: f64) {
+    if nx == 0.0 && nz == 0.0 {
+        c.x += c.vx * dt
+        c.z += c.vz * dt
+        return
+    }
+    let normal = c.vx * nx + c.vz * nz
+    if normal < 0.0 {
+        c.impact = std.f64.max(c.impact, -normal)
+        c.vx -= nx * normal * (1.0 + bounce)
+        c.vz -= nz * normal * (1.0 + bounce)
+    }
+    c.x += nx * depth
+    c.z += nz * depth
+}
+
+@export("punk_bounds")
+pub fn bounds(mut c: Car, left: f64, right: f64, back: f64, front: f64) {
+    if c.x < left || c.x > right || c.z < back || c.z > front {
+        c.x = std.f64.max(left, std.f64.min(right, c.x))
+        c.z = std.f64.max(back, std.f64.min(front, c.z))
+        c.vx *= 0.5
+        c.vz *= 0.5
+    }
+    c.speed = c.vx * std.f64.sin(c.yaw) + c.vz * std.f64.cos(c.yaw)
+}
+
+@export("punk_terrain")
+pub fn terrain(mut c: Car, dt: f64, lift: f64, max_alt: f64, grounded: bool, height: f64,
+               ground: f64, front: f64, back: f64, left: f64, right: f64, limit: f64) {
+    c.alt = std.f64.max(0.0, std.f64.min(max_alt, c.alt + lift * dt))
+    if !grounded {
+        c.vy -= 25.0 * dt
+        c.y += c.vy * dt
+        return
+    }
+    let flat = 1.0 / (1.0 + c.alt / 2.5)
+    let avg = (ground + (front + back + left + right) / 4.0) / 2.0
+    c.target = avg + height + c.alt
+    let pitch = -std.f64.atan2(front - back, 4.0) * flat
+    let roll = std.f64.atan2(left - right, 2.0) * flat - c.steer * std.f64.min(std.f64.abs(c.speed) / limit, 1.0) * 0.16
+    let blend = 1.0 - std.f64.exp(-7.0 * dt)
+    c.pitch += (pitch - c.pitch) * blend
+    c.roll += (roll - c.roll) * blend
+}
+
+@export("punk_lift")
+pub fn lift(mut c: Car, dt: f64, ceiling: f64) {
+    if c.target > ceiling {
+        c.alt = std.f64.max(0.0, c.alt - (c.target - ceiling))
+        c.target = ceiling
+    }
+    let rate = if c.target > c.y { 14.0 } else { 9.0 }
+    c.y = std.f64.min(ceiling, c.y + (c.target - c.y) * (1.0 - std.f64.exp(-rate * dt)))
+    c.vy = 0.0
+}
+
+@export("punk_ram")
+pub fn ram(c: Car, x: f64, feet: f64, z: f64, length: f64, width: f64) -> bool {
+    if c.vx * c.vx + c.vz * c.vz < 9.0 || feet > c.y + 1.4 || feet + 2.0 < c.y - 0.7 { return false }
+    let fx = std.f64.sin(c.yaw)
+    let fz = std.f64.cos(c.yaw)
+    std.f64.abs((x - c.x) * fx + (z - c.z) * fz) <= length + 0.45 &&
+        std.f64.abs((z - c.z) * fx - (x - c.x) * fz) <= width + 0.45
+}

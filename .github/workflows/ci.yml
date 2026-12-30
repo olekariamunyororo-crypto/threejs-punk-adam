@@ -28,6 +28,9 @@ jobs:
       - name: Install dependencies
         run: npm install
 
+      - name: Test Blood engine and browser bindings
+        run: npm test
+
       - name: Build
         run: npm run build
 

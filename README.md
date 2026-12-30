@@ -6,14 +6,14 @@
 
 **Live demo:** [https://threejs-punk-adam.vercel.app](https://threejs-punk-adam.vercel.app)
 
-**First-person combat fork** of [Threejs-Punk](https://github.com/ektogamat/threejs-conference) / [threejspunk.vercel.app](https://threejspunk.vercel.app/) — a rainy cyberpunk alley on **WebGPU + Three.js + TSL**, extended with **Adam Smasher NPCs**, **player shooting**, and an optional **hovercar**.
+**First-person combat fork** of [Threejs-Punk](https://github.com/ektogamat/threejs-conference). The gameplay engine is written in [Blood](https://github.com/anomalyco/blood) and runs as WebAssembly. Three.js and TSL render the rainy alley using WebGPU.
 
 | | |
 |---|---|
 | **Live demo** | [https://threejs-punk-adam.vercel.app](https://threejs-punk-adam.vercel.app) |
 | **Base scene** | Anderson Mancini · Sunag (TSL) — [TSL Workshop 2026](https://threejs.paris/) |
 | **This fork** | FPS layer: enemies, combat, vehicles (`olekariamunyororo-crypto/threejs-punk-adam`) |
-| **Stack** | Three.js `^0.185` (WebGPU + TSL), Vite 6, `three-mesh-bvh`, GSAP |
+| **Stack** | Blood 0.0.28 (Wasm), Three.js `^0.185` (WebGPU + TSL), Vite 6, `three-mesh-bvh`, GSAP |
 | **Branch** | `main` |
 
 If this README disagrees with the code, **the code wins**. Agents: also read **[AGENTS.md](AGENTS.md)** and **[src/ai/README.md](src/ai/README.md)**.
@@ -22,7 +22,7 @@ If this README disagrees with the code, **the code wins**. Agents: also read **[
 
 ## Quick start
 
-**Needs:** a **WebGPU** browser and Node.js.
+Use a **WebGPU** browser and Node.js 20.19+ or 22.12+. The repository includes the compiled gameplay engine, so a normal build needs only Node and npm.
 
 ```bash
 git clone https://github.com/olekariamunyororo-crypto/threejs-punk-adam.git
@@ -35,21 +35,42 @@ npm run dev      # HTTPS via @vitejs/plugin-basic-ssl (WebGPU requires a secure 
 |--------|--------|
 | `npm run dev` | Vite dev server |
 | `npm run build` | Production build |
+| `npm test` | Check the engine artifacts and test the compiled Wasm against the host |
+| `npm run engine:build` | Check, test, lint and compile the Blood sources |
 | `npm run preview` | Preview build |
 | `npm run deploy` | Vercel production |
 
 1. Wait for the loader.
 2. **ENTER** on the intro (unless `FEATURES.intro` is false).
-3. Walk / look; fire with the viewmodel controls.
+3. Click to lock the mouse or use the touch controls. Enemies wait until you take control, fire or enter the hovercar. You get 1.5 seconds of protection from that first input on each life, including after respawn.
 4. Expect **Adam Smasher** near the Quadra; a second agent spawns a few seconds later.
 
 ---
+
+## Working on the Blood engine
+
+The browser loads [engine/punk.wasm](engine/punk.wasm) before creating the scene. The engine is required. Existing gameplay flags still control which optional agents and vehicles the host creates.
+
+| Blood source | Responsibilities |
+|---|---|
+| [lib.blood](engine/lib.blood) | Frame order, intro and death gates, damage, vehicle protection and respawn |
+| [player.blood](engine/player.blood) | Walk velocity, sprint, firing cadence, ammo, reloads and katana timing |
+| [enemy.blood](engine/enemy.blood) | Patrol, pursuit, ranged engagement, discrete movement and aim |
+| [melee.blood](engine/melee.blood) | Samurai charge, deflection, attack windows and recovery |
+| [vehicle.blood](engine/vehicle.blood) | Steering, drift, impact response, terrain following, altitude and ramming |
+
+To edit gameplay, install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) with its standard library and put Clang and `wasm-ld` on PATH. The build also accepts `BLOOD_BIN`, `BLOOD_CC` and `BLOOD_WASM_LD` as executable paths. For a portable Windows install, extract the verified release under `.cache/blood/` so `bin/blood.exe` and `share/` stay together. An optional `.cache/blood/llvm-path` text file can point to the folder containing both LLVM tools.
+
+Run `npm run engine:build` after changing a Blood source. Commit both generated files, `engine/punk.wasm` and `engine/layout.json`, with the source. The build targets `wasm32-unknown-unknown` and requires no WASI services. The generator derives the shared record layouts from flat `@repr(C)` structs with one public `f64` field per line. Dev, test and production builds check a digest of the sources and binary before loading the module.
+
+[src/runtime/blood.js](src/runtime/blood.js) binds the five browser callbacks and makes the records available to scene objects. Browser code loads assets, reads input, queries Three.js BVHs and bones, plays animations and sound, draws the HUD and submits the WebGPU passes. Gameplay time uses seconds, except the browser timestamp passed to damage and respawn in milliseconds. A long render stall advances gameplay by at most 100 ms per frame.
 
 ## What this fork adds (game layer)
 
 ### Player combat
 - First-person **viewmodel** (arms + rifle) — `src/world/viewmodel/`
 - Health / hit / respawn — `src/game/playerCombat.js`
+- Enemy bullets and samurai strikes deal 20 damage each. From 100 health, the fifth unprotected hit kills you.
 - Gun audio via **Web Audio** (`fetch` + `decodeAudioData`) from `public/sounds/` — `src/world/viewmodel/createGunAudio.js`
 - Procedural fallback if the sample is missing
 
@@ -104,6 +125,7 @@ export const FEATURES = {
   gameWalk: true,      // FPS-oriented walk
   trainEnemies: true,  // Adam Smasher pair
   hovercar: true,      // Enterable hovercar
+  samurai: true,       // Delayed melee agent
 };
 ```
 
@@ -155,7 +177,7 @@ Console success line: `[GunAudio] loaded /sounds/...`
 
 ## Architecture (fork-aware)
 
-Still a **factory composition** in [`src/main.js`](src/main.js) — no ECS.
+[`src/main.js`](src/main.js) initializes Blood, builds the scene with factories and binds the engine callbacks.
 
 ### Startup order
 
@@ -196,10 +218,12 @@ src/
 
 ```
 loop tick
-  → cameraDirector.update
+  → Blood frame
+    → camera and walk controls
+    → HUD and hovercar
+    → viewmodel (on foot, alive, intro complete)
+    → enemy updates (AI waits for the intro and first gameplay input each life)
   → world systems (rain, sky, car, smoke…)
-  → viewmodel.update (if walk + alive)
-  → enemyAI.update (pair of agents)
   → post.render
   → adaptive DPR sample
 ```

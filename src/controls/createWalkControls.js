@@ -1,3 +1,4 @@
+import { engine, record } from "../runtime/blood.js";
 import * as THREE from "three/webgpu";
 import { isCoarsePointerDevice } from "../platform/deviceLayout.js";
 
@@ -102,7 +103,7 @@ export function createWalkControls({
   const euler = new THREE.Euler(0, 0, 0, "YXZ");
   const moveInput = new THREE.Vector2();
   const moveDirection = new THREE.Vector3();
-  const desiredVelocity = new THREE.Vector3();
+  const walk = record("Walk");
   const currentVelocity = new THREE.Vector3();
   const forward = new THREE.Vector3();
   const side = new THREE.Vector3();
@@ -654,6 +655,7 @@ export function createWalkControls({
       if (document.pointerLockElement === domElement) {
         document.exitPointerLock?.();
       }
+      pointerLocked = false;
       for (const key of Object.keys(keys)) {
         keys[key] = false;
       }
@@ -724,29 +726,14 @@ export function createWalkControls({
       }
     }
 
-    const targetSpeed =
-      wantsMove && keys.sprint
-        ? settings.moveSpeed * settings.sprintMultiplier
-        : settings.moveSpeed;
-    const sprintRamp =
-      targetSpeed > currentSpeed
-        ? settings.sprintRampUp
-        : settings.sprintRampDown;
-    currentSpeed +=
-      (targetSpeed - currentSpeed) * expLerpFactor(delta, sprintRamp);
-
-    if (wantsMove) {
-      desiredVelocity.copy(moveDirection).multiplyScalar(currentSpeed);
-    } else {
-      desiredVelocity.set(0, 0, 0);
-    }
-
-    const responsiveness =
-      desiredVelocity.lengthSq() > 0
-        ? settings.acceleration
-        : settings.deceleration;
-    const blend = expLerpFactor(delta, responsiveness);
-    currentVelocity.lerp(desiredVelocity, blend);
+    walk.speed = currentSpeed;
+    walk.vx = currentVelocity.x;
+    walk.vz = currentVelocity.z;
+    engine.punk_walk(walk.ptr, delta, wantsMove ? moveDirection.x : 0, wantsMove ? moveDirection.z : 0,
+      keys.sprint, settings.moveSpeed, settings.sprintMultiplier, settings.sprintRampUp,
+      settings.sprintRampDown, settings.acceleration, settings.deceleration);
+    currentSpeed = walk.speed;
+    currentVelocity.set(walk.vx, 0, walk.vz);
 
     applyVelocityMovement(delta);
     snapCameraToGround();
@@ -762,6 +749,7 @@ export function createWalkControls({
   }
 
   function dispose() {
+    walk.dispose();
     setActive(false);
     unbind();
     listeners.clear();
@@ -780,6 +768,7 @@ export function createWalkControls({
     setBaseFov,
     setActive,
     isActive: () => active,
+    isControlEngaged,
     isPointerLocked: () => pointerLocked,
     hasTouchLooked: () => hasTouchLooked,
     isMoving: () => moving,

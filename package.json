@@ -4,8 +4,11 @@
   "version": "0.0.1",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "engine:build": "node engine/build.mjs",
+    "engine:check": "node engine/build.mjs --verify",
+    "test": "npm run engine:check && node --test engine/game.test.mjs",
+    "dev": "npm run engine:check && vite",
+    "build": "npm run engine:check && vite build",
     "preview": "vite preview",
     "deploy": "vercel --prod"
   },

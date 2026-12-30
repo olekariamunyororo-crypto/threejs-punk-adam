@@ -1,0 +1,106 @@
+namespace engine
+
+// Modes: idle, approach, charge, attack, recover, block, dead.
+// Attack clips: Slash, Slash2, Dash. The host samples clip lengths and LOS.
+@repr(C)
+pub struct Melee {
+    pub mode: f64
+    pub yaw: f64
+    pub time: f64
+    pub charge_cd: f64
+    pub attack_cd: f64
+    pub block_cd: f64
+    pub combo: f64
+    pub kind: f64
+    pub connected: f64
+    pub speed: f64
+    pub sound: f64
+    pub stuck: f64
+}
+
+priv fn attack(mut m: Melee, distance: f64) {
+    m.mode = 3.0
+    m.time = 0.0
+    m.combo = 1.0 - m.combo
+    m.kind = if distance > 2.8 { 2.0 } else { 1.0 - m.combo }
+    m.attack_cd = 0.9
+    m.connected = 0.0
+}
+
+@export("punk_defend")
+pub fn defend(mut m: Melee, bullet: bool, roll: f64, chance: f64, cooldown: f64) -> bool {
+    if m.mode == 5.0 { return true }
+    if bullet && m.mode != 3.0 && m.mode != 6.0 && m.block_cd <= 0.0 && roll < chance {
+        m.mode = 5.0
+        m.time = 0.0
+        m.block_cd = cooldown
+        m.charge_cd = 0.0
+        return true
+    }
+    false
+}
+
+@export("punk_melee")
+pub fn melee(mut m: Melee, dt: f64, distance: f64, height: f64, target: f64, visible: bool,
+             aggro: f64, turn: f64, walk_speed: f64, charge_speed: f64, near: f64, far: f64,
+             charge_time: f64, cooldown: f64, duration: f64, swing_at: f64, start: f64,
+             end: f64, reach: f64) -> bool {
+    m.charge_cd -= dt
+    m.attack_cd -= dt
+    m.block_cd -= dt
+    m.speed = 0.0
+    m.sound = 0.0
+    let before = m.time
+    m.time += dt
+    if m.mode == 0.0 {
+        if distance < aggro { m.mode = 1.0 }
+        return false
+    }
+
+    let rate = turn
+    if m.mode == 2.0 { rate *= 1.3 }
+    if m.mode == 3.0 { rate = if m.time < 0.35 { 2.5 } else { 0.0 } }
+    if m.mode == 4.0 { rate = 3.0 }
+    if m.mode == 5.0 { rate = 4.0 }
+    m.yaw += angle(target, m.yaw) * (1.0 - std.f64.exp(-rate * dt))
+
+    if m.mode == 1.0 {
+        if distance > aggro * 1.4 {
+            m.mode = 0.0
+        } else if m.attack_cd <= 0.0 && distance <= near + 0.6 && std.f64.abs(angle(target, m.yaw)) < 0.5 {
+            attack(mut m, distance)
+        } else if m.charge_cd <= 0.0 && visible && distance > near + 0.6 && distance < far {
+            m.mode = 2.0
+            m.time = 0.0
+        } else {
+            if distance > near + 0.8 { m.speed = walk_speed }
+            if m.stuck > 1.2 {
+                m.stuck = 0.0
+                m.charge_cd = 1.5
+            }
+        }
+    } else if m.mode == 2.0 {
+        if distance > 1.6 { m.speed = charge_speed }
+        if distance <= near + 0.3 || m.time > charge_time || (!visible && m.time > 0.6) {
+            m.charge_cd = cooldown
+            if distance <= near + 1.2 { attack(mut m, distance) } else { m.mode = 1.0 }
+        }
+    } else if m.mode == 3.0 {
+        if distance > 1.6 {
+            if m.kind == 2.0 && m.time > 0.18 && m.time < 0.48 { m.speed = 4.6 }
+            if m.kind != 2.0 && m.time > 0.4 && m.time < 0.6 { m.speed = 1.2 }
+        }
+        if before < swing_at && m.time >= swing_at { m.sound = 1.0 }
+        let hit_now = m.connected == 0.0 && m.time >= start && m.time <= end &&
+                      distance <= reach && std.f64.cos(target - m.yaw) > 0.35 && std.f64.abs(height) < 2.4
+        if hit_now { m.connected = 1.0 }
+        if m.time >= duration - 0.05 {
+            m.mode = 4.0
+            m.time = 0.0
+        }
+        return hit_now
+    } else if (m.mode == 4.0 && m.time >= 0.3) || (m.mode == 5.0 && m.time >= 0.72) {
+        m.mode = 1.0
+    }
+    false
+}

@@ -1,6 +1,6 @@
 # Enemy AI (IgnitionAI integration)
 
-This folder adds a **TrainingEnv** that re-uses the same BVH collision logic as `createWalkControls` so enemy agents respect the cyberpunk alley geometry.
+The [Blood ranged controller](../../engine/enemy.blood) and [melee controller](../../engine/melee.blood) run in the same Wasm instance as the player. Initialize it with `initBlood` before constructing agents, as in [main.js](../main.js). The JavaScript training environment owns the BVH queries and passes sight lines to Blood for the hit decision.
 
 **Visible NPC:** `public/models/adam_smasher_rigged.glb` (Adam Smasher).
 

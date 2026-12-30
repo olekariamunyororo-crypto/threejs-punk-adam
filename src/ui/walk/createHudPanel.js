@@ -1,7 +1,7 @@
 import "./hudPanel.css";
+import { playerState } from "../../game/playerCombat.js";
 
 const COMPACT_DELAY_S = 0.6;
-const VITALS_PERCENT = 82;
 
 const LIFE_RING_SVG = `
   <svg class="hud-life-ring" viewBox="0 0 64 64" aria-hidden="true">
@@ -68,6 +68,7 @@ const SIGNAL_WAVE_SVG = `
 `;
 
 export function createHudPanel() {
+  const vitals = Math.round(playerState.health);
   const root = document.createElement("div");
   root.className = "cyber-hud";
   root.setAttribute("aria-hidden", "true");
@@ -81,18 +82,18 @@ export function createHudPanel() {
       <div class="cyber-hud-inner">
         <div class="hud-avatar">
           ${LIFE_RING_SVG}
-          <span class="hud-compact-value">${VITALS_PERCENT}%</span>
+          <span class="hud-compact-value">${vitals}%</span>
         </div>
 
         <div class="hud-stats">
           <div class="hud-vitals">
             <div class="hud-vitals-header">
               <span class="hud-label">VITALS</span>
-              <span class="hud-value">${VITALS_PERCENT}%</span>
+              <span class="hud-value">${vitals}%</span>
             </div>
             <div class="hud-gauge">
               <div class="hud-gauge-track">
-                <div class="hud-gauge-fill" style="width: ${VITALS_PERCENT}%"></div>
+                <div class="hud-gauge-fill" style="width: ${vitals}%"></div>
               </div>
             </div>
           </div>

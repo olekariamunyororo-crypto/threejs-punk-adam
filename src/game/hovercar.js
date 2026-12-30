@@ -509,17 +509,12 @@ export function createHovercar({ scene, renderer, world, camera, getWalkControls
   function runOverEnemies() {
     const agents = world.enemyAI?.agents;
     if (!agents || !agents.length) return;
-    if (Math.hypot(ps.vx, ps.vz) < 3) return;
-    const fx = Math.sin(ps.yaw), fz = Math.cos(ps.yaw);
     for (const a of agents) {
       const env = a.env;
       if (!env || !env.isAlive || !env.isAlive()) continue;
       const p = env.getEnemyPosition();
       const feet = p.y - (env.settings?.eyeHeight ?? 1.55);
-      const dx = p.x - ps.pos.x, dz = p.z - ps.pos.z;
-      if (Math.abs(dx * fx + dz * fz) > HOVER.halfLength + 0.45) continue; // along the car
-      if (Math.abs(-dx * fz + dz * fx) > HOVER.halfWidth + 0.45) continue; // across the car
-      if (feet > ps.pos.y + 1.4 || feet + 2.0 < ps.pos.y - 0.7) continue; // above / below
+      if (!physics.canRam(p, feet)) continue;
       a.registerHit({ point: new THREE.Vector3(p.x, feet + 1.1, p.z) });
       ui?.toast("ENEMY DOWN");
     }

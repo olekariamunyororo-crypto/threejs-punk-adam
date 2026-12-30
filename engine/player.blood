@@ -1,0 +1,151 @@
+namespace engine
+
+@derive(Copy)
+@repr(C)
+pub struct Walk {
+    pub speed: f64
+    pub vx: f64
+    pub vz: f64
+}
+
+@export("punk_walk")
+pub fn walk(mut w: Walk, dt: f64, x: f64, z: f64, sprint: bool, speed: f64, multiplier: f64,
+            ramp_up: f64, ramp_down: f64, accel: f64, decel: f64) {
+    let moving = x != 0.0 || z != 0.0
+    let target = if moving && sprint { speed * multiplier } else { speed }
+    let ramp = if target > w.speed { ramp_up } else { ramp_down }
+    w.speed += (target - w.speed) * (1.0 - std.f64.exp(-dt * ramp))
+    let response = if moving { accel } else { decel }
+    let blend = 1.0 - std.f64.exp(-dt * response)
+    w.vx += (x * w.speed - w.vx) * blend
+    w.vz += (z * w.speed - w.vz) * blend
+}
+
+@derive(Copy)
+@repr(C)
+pub struct Weapon {
+    pub ammo: f64
+    pub reserve: f64
+    pub reloading: f64
+    pub cooldown: f64
+    pub swing: f64
+    pub side: f64
+}
+
+@derive(Copy)
+@repr(C)
+pub struct Loadout {
+    pub rifle: f64
+    pub rifle_reserve: f64
+    pub pistol: f64
+    pub pistol_reserve: f64
+}
+
+priv fn equip(mut w: Weapon, bag: Loadout, kind: i32) {
+    w.reloading = 0.0
+    w.swing = -1.0
+    if kind == 0 {
+        w.ammo = bag.rifle
+        w.reserve = bag.rifle_reserve
+    } else if kind == 1 {
+        w.ammo = bag.pistol
+        w.reserve = bag.pistol_reserve
+    } else {
+        w.ammo = 0.0
+        w.reserve = 0.0
+    }
+}
+
+@export("punk_refill")
+pub fn refill(mut w: Weapon, mut bag: Loadout, kind: i32, rifle: f64, reserve: f64, pistol: f64, spare: f64) {
+    bag.rifle = rifle
+    bag.rifle_reserve = reserve
+    bag.pistol = pistol
+    bag.pistol_reserve = spare
+    w.cooldown = 0.0
+    equip(mut w, bag, kind)
+}
+
+@export("punk_switch")
+pub fn switch_weapon(mut w: Weapon, mut bag: Loadout, current: i32, next: i32) {
+    if current == 0 {
+        bag.rifle = w.ammo
+        bag.rifle_reserve = w.reserve
+    } else if current == 1 {
+        bag.pistol = w.ammo
+        bag.pistol_reserve = w.reserve
+    }
+    equip(mut w, bag, next)
+}
+
+// Weapon indices follow the viewmodel's ORDER. Trigger: released, held, pressed.
+@export("punk_fire")
+pub fn fire(mut w: Weapon, dt: f64, kind: i32, trigger: i32, interval: f64) -> bool {
+    w.cooldown = std.f64.max(0.0, w.cooldown - dt)
+    if trigger == 0 || w.cooldown > 0.0 || w.reloading != 0.0 { return false }
+    if kind == 2 {
+        if w.swing >= 0.0 { return false }
+        w.swing = 0.0
+        w.side = 1.0 - w.side
+    } else {
+        if w.ammo < 1.0 || (kind == 1 && trigger != 2) { return false }
+        w.ammo -= 1.0
+    }
+    w.cooldown = interval
+    true
+}
+
+@export("punk_swing")
+pub fn swing(mut w: Weapon, dt: f64, hit_at: f64, duration: f64) -> bool {
+    if w.swing < 0.0 { return false }
+    let before = w.swing
+    w.swing += dt
+    let strike = before < hit_at && w.swing >= hit_at
+    if w.swing >= duration { w.swing = -1.0 }
+    strike
+}
+
+@export("punk_reload")
+pub fn reload(mut w: Weapon, capacity: f64) -> bool {
+    if w.reloading != 0.0 || w.reserve <= 0.0 || w.ammo >= capacity { return false }
+    w.reloading = 1.0
+    true
+}
+
+@export("punk_loaded")
+pub fn loaded(mut w: Weapon, capacity: f64) {
+    if w.reloading == 0.0 { return }
+    let taken = std.f64.min(std.f64.max(0.0, capacity - w.ammo), w.reserve)
+    w.ammo += taken
+    w.reserve -= taken
+    w.reloading = 0.0
+}
+
+test "pistol needs a press and reload conserves rounds" {
+    let w = Weapon { ammo: 1.0, reserve: 5.0, reloading: 0.0, cooldown: 0.0, swing: -1.0, side: 0.0 }
+    assert !fire(mut w, 0.1, 1, 1, 0.2)
+    assert fire(mut w, 0.1, 1, 2, 0.2)
+    assert reload(mut w, 12.0)
+    assert !fire(mut w, 0.3, 0, 1, 0.1)
+    loaded(mut w, 12.0)
+    assert w.ammo == 5.0 && w.reserve == 0.0
+}
+
+test "a long frame crosses the katana hit once" {
+    let w = Weapon { ammo: 0.0, reserve: 0.0, reloading: 0.0, cooldown: 0.0, swing: -1.0, side: 0.0 }
+    assert fire(mut w, 0.01, 2, 1, 0.62)
+    assert swing(mut w, 0.25, 0.2, 0.62)
+    assert !swing(mut w, 0.4, 0.2, 0.62)
+    assert w.swing < 0.0
+}
+
+test "switch cancels reloading and preserves both magazines" {
+    let bag = Loadout { rifle: 20.0, rifle_reserve: 120.0, pistol: 12.0, pistol_reserve: 60.0 }
+    let w = Weapon { ammo: 3.0, reserve: 7.0, reloading: 1.0, cooldown: 0.0, swing: -1.0, side: 0.0 }
+    switch_weapon(mut w, mut bag, 0, 1)
+    assert w.ammo == 12.0 && w.reloading == 0.0
+    switch_weapon(mut w, mut bag, 1, 2)
+    assert w.ammo == 0.0
+    switch_weapon(mut w, mut bag, 2, 0)
+    assert w.ammo == 3.0 && w.reserve == 7.0
+}

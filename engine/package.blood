@@ -1,0 +1,8 @@
+Package {
+    name: "engine"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["punk_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

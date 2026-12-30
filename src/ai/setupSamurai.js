@@ -1,3 +1,4 @@
+import { engine, record } from "../runtime/blood.js";
 import * as THREE from "three/webgpu";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { getAudioVolume } from "../audio/audioState.js";
@@ -48,8 +49,6 @@ function rayCapsule(o, d, a, b, r, maxD) {
   const dist = P.distanceTo(Q); if (dist > r) return -1;
   const t = Math.max(0, sc - Math.sqrt(r * r - dist * dist)); return t <= maxD ? t : -1;
 }
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const lerpAngle = (a, b, k) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * k;
 
 /* tiny synthesised sounds (no assets): blade swoosh + steel clang */
 let ac = null, noiseBuf = null;
@@ -75,9 +74,11 @@ export function setupSamurai({ camera, scene, colliders = [], ground = null, mod
   const raycaster = new THREE.Raycaster();
   const pos = new THREE.Vector3(); const eye = new THREE.Vector3();
   const bones = {}; let mixer = null; const actions = {}; let current = null;
-  let loaded = false, alive = false, state = "idle", yaw = 0, t = 0, deadFor = 0, spawnIdx = 0;
-  let chargeCd = 2, atkCd = 0.6, blockCd = 0, chargeT = 0, losT = 0, los = true, stuckT = 0, comboSide = 0;
-  let atk = null, blk = null, recoverT = 0, deflects = 0;
+  const brain = record("Melee");
+  const modes = ["idle", "approach", "charge", "attack", "recover", "block", "dead"];
+  const clips = ["Slash", "Slash2", "Dash"];
+  let loaded = false, alive = false, deadFor = 0, spawnIdx = 0;
+  let losT = 0, los = true, deflects = 0;
   const flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow(), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0 })); flash.renderOrder = 12; scene.add(flash); let flashLife = 0;
 
   const target = () => ({ x: camera.position.x, z: camera.position.z, y: camera.position.y - C.eyeHeight });
@@ -100,8 +101,8 @@ export function setupSamurai({ camera, scene, colliders = [], ground = null, mod
       const nl = Math.hypot(n.x, n.z) || 1; let nx = n.x / nl, nz = n.z / nl; if (nx * mx + nz * mz > 0) { nx = -nx; nz = -nz; }
       const vn = ox * nx + oz * nz; ox -= nx * vn; oz -= nz * vn;
       const h2 = wallHit(ox, oz, Math.hypot(ox, oz) + C.bodyRadius); if (h2 && h2.distance < Math.hypot(ox, oz) + C.bodyRadius) { ox = 0; oz = 0; }
-      stuckT += dt;
-    } else stuckT = Math.max(0, stuckT - dt);
+      brain.stuck += dt;
+    } else brain.stuck = Math.max(0, brain.stuck - dt);
     const nxp = pos.x + ox, nzp = pos.z + oz; const g = groundAt(nxp, nzp, pos.y);
     if (g !== null) { pos.x = nxp; pos.z = nzp; pos.y += (g - pos.y) * Math.min(1, dt * 14); }
   }
@@ -115,25 +116,28 @@ export function setupSamurai({ camera, scene, colliders = [], ground = null, mod
     a.reset().setEffectiveWeight(1).fadeIn(fade).play(); if (current) current.fadeOut(fade); current = a; return a;
   }
   const spark = (p) => { flash.position.copy(p); flash.material.opacity = 1; flash.scale.setScalar(0.9); flashLife = 0.16; };
-  const bladePos = (out) => (bones.RightHand ? bones.RightHand.getWorldPosition(out) : out.copy(pos).setY(pos.y + 1.2));
 
-  function face(dt, rate = C.turnRate) { const p = target(); const want = Math.atan2(p.x - pos.x, p.z - pos.z); yaw = lerpAngle(yaw, want, 1 - Math.exp(-rate * dt)); }
 
-  function startAttack(kind) {
-    state = "attack"; atk = { kind, t: 0, hit: false, snd: false, dur: actions[kind]?.getClip().duration ?? 1.2 };
-    play(kind, { fade: 0.1, once: true }); atkCd = 0.9;
-  }
-  function startBlock(point) {
-    state = "block"; blk = { t: 0 }; blockCd = C.deflectCooldown; deflects++; atk = null;
-    play("Block", { fade: 0.06, once: true }); spark(point ?? bladePos(new THREE.Vector3())); clang(dist2()); chargeCd = 0; // he answers with a charge
-  }
   function kill(point) {
-    if (!alive) return; alive = false; state = "dead"; deadFor = 0; atk = null; blk = null; play("Die", { fade: 0.08, once: true }); if (point) spark(point);
+    if (!alive) return;
+    alive = false;
+    brain.mode = 6;
+    deadFor = 0;
+    play("Die", { fade: 0.08, once: true });
+    if (point) spark(point);
   }
   function spawn() {
     const sp = spawnPoints.length ? spawnPoints[spawnIdx++ % spawnPoints.length] : new THREE.Vector3(camera.position.x + 30, camera.position.y, camera.position.z);
-    pos.set(sp.x, sp.y, sp.z); placeAtGround(); const p = target(); yaw = Math.atan2(p.x - pos.x, p.z - pos.z);
-    alive = true; state = "idle"; atk = blk = null; chargeCd = 2; atkCd = 0.6; blockCd = 0; deadFor = 0; root.visible = true; play("Idle", { fade: 0.1 });
+    pos.copy(sp);
+    placeAtGround();
+    const p = target();
+    Object.assign(brain, {
+      yaw: Math.atan2(p.x - pos.x, p.z - pos.z), mode: 0, time: 0,
+      charge_cd: 2, attack_cd: 0.6, block_cd: 0, stuck: 0,
+    });
+    alive = root.visible = true;
+    deadFor = losT = 0;
+    play("Idle", { fade: 0.1 });
   }
 
   async function load() {
@@ -147,14 +151,14 @@ export function setupSamurai({ camera, scene, colliders = [], ground = null, mod
   const agent = {
     root,
     get loaded() { return loaded; },
-    get state() { return state; },
+    get state() { return modes[brain.mode]; },
     env: { isAlive: () => alive, getEnemyPosition: () => eye, settings: { eyeHeight: C.eyeHeight } },
     update(delta = 1 / 60, enabled = true) {
-      if (!loaded) return; const dt = Math.min(delta, 0.05); t += dt;
+      if (!loaded) return; const dt = Math.min(delta, 0.05);
       if (flashLife > 0) { flashLife -= dt; flash.material.opacity = Math.max(0, flashLife / 0.16); }
       if (!alive) { deadFor += dt; if (deadFor > C.hideAfter) root.visible = false; if (deadFor > C.respawnAfter) spawn(); }
       else if (enabled) think(dt);
-      root.position.copy(pos); root.rotation.y = yaw; eye.set(pos.x, pos.y + C.eyeHeight, pos.z); mixer.update(dt);
+      root.position.copy(pos); root.rotation.y = brain.yaw; eye.set(pos.x, pos.y + C.eyeHeight, pos.z); mixer.update(dt);
     },
     shootRay(ray, maxDist = 150) {
       if (!loaded || !alive || !root.visible) return null; let best = null;
@@ -164,9 +168,16 @@ export function setupSamurai({ camera, scene, colliders = [], ground = null, mod
     },
     registerHit(hit) {
       if (!alive) return; const bullet = hit.part !== undefined; const p = hit.point ?? eye;
-      if (state === "block") { spark(p); clang(dist2()); return; }
-      const canDeflect = bullet && ["idle", "approach", "charge", "recover"].includes(state) && blockCd <= 0 && Math.random() < C.deflectChance;
-      if (canDeflect) { startBlock(p); return; }
+      const wasBlocking = brain.mode === 5;
+      if (engine.punk_defend(brain.ptr, bullet, Math.random(), C.deflectChance, C.deflectCooldown)) {
+        if (!wasBlocking) {
+          play("Block", { fade: 0.06, once: true });
+          deflects++;
+        }
+        spark(p);
+        clang(dist2());
+        return;
+      }
       kill(p);
     },
     applyDamage() { kill(eye); },
@@ -175,42 +186,43 @@ export function setupSamurai({ camera, scene, colliders = [], ground = null, mod
   };
 
   function think(dt) {
-    chargeCd -= dt; atkCd -= dt; blockCd -= dt; losT -= dt;
-    const p = target(), dx = p.x - pos.x, dz = p.z - pos.z, d = Math.hypot(dx, dz), ux = dx / (d || 1), uz = dz / (d || 1);
-    if (losT <= 0) { losT = 0.25; const o = new THREE.Vector3(pos.x, pos.y + 1.5, pos.z); const dir = new THREE.Vector3(p.x - pos.x, camera.position.y - (pos.y + 1.5), p.z - pos.z); const L = dir.length(); raycaster.set(o, dir.normalize()); raycaster.near = 0; raycaster.far = L; raycaster.firstHitOnly = true; los = raycaster.intersectObjects(wallRoots, true).length === 0; }
-    if (d < 1.3 && state !== "dead") move(dt, 2.2, -ux, -uz); // never stand inside the player
-    if (state === "idle") { play("Idle"); if (d < C.aggro) state = "approach"; return; }
-    if (state === "approach") {
-      face(dt); const near = d <= C.chargeMin + 0.8;
-      if (d > C.aggro * 1.4) { state = "idle"; return; }
-      if (atkCd <= 0 && d <= C.chargeMin + 0.6 && Math.abs(Math.atan2(Math.sin(Math.atan2(dx, dz) - yaw), Math.cos(Math.atan2(dx, dz) - yaw))) < 0.5) { pickAttack(d); return; }
-      if (chargeCd <= 0 && los && d > C.chargeMin + 0.6 && d < C.chargeMax) { state = "charge"; chargeT = 0; return; }
-      if (!near) { play("Walk", { timeScale: 1.4 }); move(dt, C.walkSpeed, Math.sin(yaw), Math.cos(yaw)); } else play("Idle");
-      if (stuckT > 1.2) { stuckT = 0; chargeCd = 1.5; }
-      return;
+    const p = target(), dx = p.x - pos.x, dz = p.z - pos.z;
+    const d = Math.hypot(dx, dz);
+    losT -= dt;
+    if (losT <= 0) {
+      losT = 0.25;
+      const origin = A.copy(pos);
+      origin.y += 1.5;
+      const dir = B.copy(camera.position).sub(origin);
+      raycaster.near = 0;
+      raycaster.far = dir.length();
+      raycaster.set(origin, dir.normalize());
+      raycaster.firstHitOnly = true;
+      los = raycaster.intersectObjects(wallRoots, true).length === 0;
     }
-    if (state === "charge") {
-      face(dt, C.turnRate * 1.3); chargeT += dt; play("Run", { timeScale: 1.3 }); if (d > 1.6) move(dt, C.chargeSpeed, Math.sin(yaw), Math.cos(yaw));
-      if (d <= C.chargeMin + 0.3 || chargeT > C.chargeMaxTime || !los && chargeT > 0.6) { chargeCd = C.chargeCooldown; if (d <= C.chargeMin + 1.2) pickAttack(d); else state = "approach"; }
-      return;
+    if (d < 1.3 && d > 0) move(dt, 2.2, -dx / d, -dz / d);
+    const kind = clips[brain.kind];
+    const previous = brain.mode;
+    const hit = engine.punk_melee(brain.ptr, dt, d, p.y - pos.y, Math.atan2(dx, dz), los,
+      C.aggro, C.turnRate, C.walkSpeed, C.chargeSpeed, C.chargeMin, C.chargeMax,
+      C.chargeMaxTime, C.chargeCooldown, actions[kind]?.getClip().duration ?? 1.2,
+      C.swing[kind], ...C.window[kind], C.reach[kind]);
+    if (brain.speed) move(dt, brain.speed, Math.sin(brain.yaw), Math.cos(brain.yaw));
+    if (brain.sound) swoosh(d);
+    if (hit) onPlayerHit();
+    switch (agent.state) {
+      case "attack":
+        if (previous !== brain.mode) play(clips[brain.kind], { fade: 0.1, once: true });
+        break;
+      case "charge": play("Run", { timeScale: 1.3 }); break;
+      case "approach":
+        if (brain.speed) play("Walk", { timeScale: 1.4 });
+        else play("Idle");
+        break;
+      case "recover":
+      case "idle": play("Idle"); break;
     }
-    if (state === "attack") {
-      atk.t += dt; const k = atk.kind;
-      if (atk.t < 0.35) face(dt, 2.5); // keeps aim while winding up, then commits
-      if (k === "Dash" && atk.t > 0.18 && atk.t < 0.48 && d > 1.6) move(dt, 4.6, Math.sin(yaw), Math.cos(yaw));
-      else if (atk.t > 0.4 && atk.t < 0.6 && k !== "Dash" && d > 1.6) move(dt, 1.2, Math.sin(yaw), Math.cos(yaw));
-      if (!atk.snd && atk.t >= C.swing[k]) { atk.snd = true; swoosh(d); }
-      const [w0, w1] = C.window[k];
-      if (!atk.hit && atk.t >= w0 && atk.t <= w1) {
-        const fx = Math.sin(yaw), fz = Math.cos(yaw); const cos = (dx * fx + dz * fz) / (d || 1);
-        if (d <= C.reach[k] && cos > 0.35 && Math.abs(p.y - pos.y) < 2.4) { atk.hit = true; onPlayerHit(); }
-      }
-      if (atk.t >= atk.dur - 0.05) { state = "recover"; recoverT = 0.3; atk = null; play("Idle", { fade: 0.25 }); }
-      return;
-    }
-    if (state === "recover") { recoverT -= dt; face(dt, 3); if (recoverT <= 0) state = "approach"; return; }
-    if (state === "block") { blk.t += dt; face(dt, 4); if (blk.t >= 0.72) { state = "approach"; blk = null; play("Idle", { fade: 0.12 }); } return; }
   }
-  function pickAttack(d) { comboSide++; const kind = d > 2.8 ? "Dash" : comboSide % 2 ? "Slash" : "Slash2"; startAttack(kind); }
+
   return agent;
 }

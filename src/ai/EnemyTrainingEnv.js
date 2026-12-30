@@ -14,6 +14,7 @@
  *   env.train('dqn');   // or env.infer() for pure inference
  */
 
+import { engine, record } from "../runtime/blood.js";
 import * as THREE from "three/webgpu";
 
 const DEFAULTS = {
@@ -37,7 +38,7 @@ const WALL_LATERAL_OFFSETS = [0, -0.85, 0.85];
 
 /** Clamp frame delta for stability after tab switches / hitch. */
 function clampDt(delta) {
-  if (!Number.isFinite(delta) || delta <= 0) return 1 / 60;
+  if (!Number.isFinite(delta) || delta <= 0) return 0;
   return Math.min(delta, 0.05);
 }
 
@@ -89,6 +90,7 @@ export class EnemyTrainingEnv {
             new THREE.Vector3(-3, 1.6, -8),
           ];
 
+    this.agent = record("Enemy");
     this.enemy = {
       position: new THREE.Vector3(),
       yaw: 0,
@@ -153,12 +155,16 @@ export class EnemyTrainingEnv {
     this._hitPlayerThisStep = false;
     this.enemy.lastShotHit = false;
 
-    if (this.enemy.shootCooldown > 0) {
-      this.enemy.shootCooldown = Math.max(0, this.enemy.shootCooldown - dt);
-    }
-
-    this._applyAction(action, dt);
-    this._updatePhysics(dt);
+    const agent = this.agent;
+    agent.yaw = this.enemy.yaw;
+    agent.cooldown = this.enemy.shootCooldown;
+    const s = this.settings;
+    const fired = engine.punk_action(agent.ptr, this.actions.indexOf(action), dt,
+      s.turnSpeed, s.moveSpeed, s.shootCooldownSeconds);
+    this.enemy.yaw = agent.yaw;
+    this.enemy.shootCooldown = agent.cooldown;
+    if (fired) this._tryShoot();
+    this._updatePhysics();
     this.stepCount++;
   }
 
@@ -195,6 +201,7 @@ export class EnemyTrainingEnv {
 
   reset() {
     this.stepCount = 0;
+    this.agent.mode = this.agent.waypoint = this.agent.repath = 0;
     this.enemy.health = 100;
     this.enemy.alive = true;
     this.enemy.shootCooldown = 0;
@@ -218,57 +225,13 @@ export class EnemyTrainingEnv {
     this.lastDistance = this.enemy.position.distanceTo(this.camera.position);
   }
 
-  _applyAction(action, dt = 1 / 60) {
+  _updatePhysics() {
     const s = this.settings;
-    this._moveDir.set(0, 0, 0);
-
-    switch (action) {
-      case "forward":
-        this._moveDir.z = -1;
-        break;
-      case "back":
-        this._moveDir.z = 0.65;
-        break;
-      case "strafe_left":
-        this._moveDir.x = -1;
-        break;
-      case "strafe_right":
-        this._moveDir.x = 1;
-        break;
-      case "turn_left":
-        this.enemy.yaw += s.turnSpeed * dt;
-        break;
-      case "turn_right":
-        this.enemy.yaw -= s.turnSpeed * dt;
-        break;
-      case "shoot":
-        this._tryShoot();
-        break;
-      case "idle":
-      default:
-        break;
-    }
-
-    if (this._moveDir.lengthSq() > 0) {
-      this._moveDir.normalize();
-    }
-  }
-
-  _updatePhysics(dt) {
-    const s = this.settings;
-    if (this._moveDir.lengthSq() < 1e-8) return;
-
-    const sin = Math.sin(this.enemy.yaw);
-    const cos = Math.cos(this.enemy.yaw);
-    const worldDx = this._moveDir.x * cos - this._moveDir.z * sin;
-    const worldDz = this._moveDir.x * sin + this._moveDir.z * cos;
-
-    const moveDistance = s.moveSpeed * dt;
-    this._moveDir.set(worldDx, 0, worldDz).normalize();
-
-    this._nextPos.copy(this.enemy.position);
-    this._nextPos.x += this._moveDir.x * moveDistance;
-    this._nextPos.z += this._moveDir.z * moveDistance;
+    const { dx, dz } = this.agent;
+    const moveDistance = Math.hypot(dx, dz);
+    if (!moveDistance) return;
+    this._moveDir.set(dx / moveDistance, 0, dz / moveDistance);
+    this._nextPos.copy(this.enemy.position).addScaledVector(this._moveDir, moveDistance);
 
     if (!this._hitsWall(this.enemy.position, this._moveDir, moveDistance)) {
       this.enemy.position.x = this._nextPos.x;
@@ -397,26 +360,12 @@ export class EnemyTrainingEnv {
    * Combat layer only plays VFX and applies damage when lastShotHit is true.
    */
   _tryShoot() {
-    if (this.enemy.shootCooldown > 0) return;
-
-    this.enemy.shootCooldown = this.settings.shootCooldownSeconds;
-
-    const dist = this.enemy.position.distanceTo(this.camera.position);
-    if (dist > this.settings.shootRange) return;
-    if (!this._hasLineOfSight()) return;
-
-    const toPlayer = this._tmp.copy(this.camera.position).sub(this.enemy.position);
-    const facing = new THREE.Vector3();
-    facing.set(Math.sin(this.enemy.yaw), 0, -Math.cos(this.enemy.yaw));
-
-    toPlayer.y = 0;
-    toPlayer.normalize();
-    const align = facing.dot(toPlayer);
-
-    if (align > 0.75) {
-      this.enemy.lastShotHit = true;
-      this._hitPlayerThisStep = true;
-    }
+    const { position, yaw } = this.enemy;
+    const player = this.camera.position;
+    const hit = Boolean(engine.punk_aim(yaw, player.x - position.x, player.y - position.y,
+      player.z - position.z, this.settings.shootRange, this._hasLineOfSight()));
+    this.enemy.lastShotHit = this._hitPlayerThisStep = hit;
+    this.onShot?.(hit);
   }
 
   getEnemyPosition() {
@@ -432,7 +381,7 @@ export class EnemyTrainingEnv {
   }
 
   applyDamage(amount) {
-    this.enemy.health = Math.max(0, this.enemy.health - amount);
+    this.enemy.health = engine.punk_damage(this.enemy.health, amount);
     if (this.enemy.health <= 0) this.enemy.alive = false;
   }
 }
